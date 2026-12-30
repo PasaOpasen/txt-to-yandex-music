@@ -53,6 +53,7 @@ DEFAULT_TOKEN = None
 DEFAULT_DRY_RUN = False
 DEFAULT_RESET = False
 DEFAULT_ACCEPT_REVIEW = False
+DEFAULT_ACCEPT_AMBIGUOUS = False
 DEFAULT_LOGIN = False
 DEFAULT_PLAYLIST_FALLBACK = "Импорт из Spotify"
 DEFAULT_PLAYLIST_VISIBILITY = "private"
@@ -475,7 +476,7 @@ def search_tracks(client: Client, query: str) -> list[Track]:
     return list(result.tracks.results[:SEARCH_PAGE_SIZE_HINT])
 
 
-def pick_match(source: SourceTrack, candidates: list[Track]) -> MatchResult:
+def pick_match(source: SourceTrack, candidates: list[Track], accept_ambiguous: bool = False) -> MatchResult:
     ranked: list[tuple[float, str, Track]] = []
     seen: set[str] = set()
     for track in candidates:
@@ -497,7 +498,7 @@ def pick_match(source: SourceTrack, candidates: list[Track]) -> MatchResult:
             different = (track_ref(best_track) or best_track.id) != (track_ref(second_track) or second_track.id)
             if close and different and best_reason != "isrc" and second_reason != "weak":
                 return MatchResult(
-                    status="review",
+                    status="matched" if accept_ambiguous else "review",
                     track=best_track,
                     score=best_score,
                     reason="ambiguous",
@@ -521,7 +522,7 @@ def pick_match(source: SourceTrack, candidates: list[Track]) -> MatchResult:
     return MatchResult(status="missing", score=best_score, reason="low-score", candidate_label=label)
 
 
-def find_track(client: Client, source: SourceTrack, delay: float) -> MatchResult:
+def find_track(client: Client, source: SourceTrack, delay: float, accept_ambiguous: bool = False) -> MatchResult:
     queries = []
     if source.isrc:
         queries.append(source.isrc)
@@ -550,7 +551,7 @@ def find_track(client: Client, source: SourceTrack, delay: float) -> MatchResult
             continue
         seen_queries.add(key)
         collected.extend(search_tracks(client, query))
-        best = pick_match(source, collected)
+        best = pick_match(source, collected, accept_ambiguous=accept_ambiguous)
         if best.status == "matched" and best.reason == "isrc":
             break
         if best.status == "matched" and best.score >= 0.93:
@@ -710,6 +711,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
             "  python main.py --dry-run --limit 20\n"
             "  python main.py --timeout 120 --delay 0.5\n"
             "  python main.py --playlist-name \"My Spotify Library\"\n"
+            "  python main.py --accept-ambiguous\n"
             "  python main.py --proxy http://host:port"
         ),
     )
@@ -776,6 +778,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=DEFAULT_ACCEPT_REVIEW,
         help="Добавлять в плейлист и спорные совпадения из review.csv",
     )
+    parser.add_argument(
+        "--accept-ambiguous",
+        action="store_true",
+        default=DEFAULT_ACCEPT_AMBIGUOUS,
+        help="Считать ambiguous уверенными совпадениями и писать их в matched.csv",
+    )
     return parser.parse_args(argv)
 
 
@@ -799,6 +807,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Прокси: {proxy or 'нет'}")
     print(f"Dry-run: {'да' if args.dry_run else 'нет'}")
     print(f"Добавлять review: {'да' if args.accept_review else 'нет'}")
+    print(f"Принимать ambiguous: {'да' if args.accept_ambiguous else 'нет'}")
 
     if args.reset:
         for path in (PROGRESS_PATH, STATE_PATH, MATCHED_PATH, MISSING_PATH, REVIEW_PATH):
@@ -822,7 +831,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 matched += 1
                 continue
             print(f"[{number}/{len(tracks)}] {source.artist} - {source.title}")
-            result = find_track(client, source, args.delay)
+            result = find_track(client, source, args.delay, accept_ambiguous=args.accept_ambiguous)
             item = {
                 "spotify_id": source.spotify_id,
                 "status": result.status,
