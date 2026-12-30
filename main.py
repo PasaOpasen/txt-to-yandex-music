@@ -67,6 +67,7 @@ FEAT_RE = re.compile(
     r"\s*[\(\[]\s*(feat\.?|ft\.?|featuring|with)\b.*?[\)\]]",
     re.IGNORECASE,
 )
+TRAILING_BRACKETS_RE = re.compile(r"\s*\[[^\[\]]*\]\s*$")
 NON_ALNUM_RE = re.compile(r"[^0-9a-zа-яё]+", re.IGNORECASE)
 SPACE_RE = re.compile(r"\s+")
 CYR_TO_LAT = {
@@ -166,6 +167,30 @@ def strip_feat(value: str) -> str:
     return SPACE_RE.sub(" ", FEAT_RE.sub(" ", value or "")).strip()
 
 
+def strip_trailing_brackets(value: str) -> str:
+    text = (value or "").strip()
+    while True:
+        updated = TRAILING_BRACKETS_RE.sub("", text).strip()
+        if not updated or updated == text:
+            return text
+        text = updated
+
+
+def title_variants(value: str) -> list[str]:
+    variants = []
+    for item in (
+        value,
+        strip_feat(value),
+        strip_trailing_brackets(value),
+        strip_trailing_brackets(strip_feat(value)),
+        strip_feat(strip_trailing_brackets(value)),
+    ):
+        text = (item or "").strip()
+        if text and text not in variants:
+            variants.append(text)
+    return variants
+
+
 def similarity(left: str, right: str) -> float:
     left_forms = text_forms(left)
     right_forms = text_forms(right)
@@ -185,11 +210,11 @@ def title_similarity(source_title: str, track: Track) -> float:
     if track.version:
         titles.append(f"{track.title} {track.version}")
         titles.append(f"{track.title} ({track.version})")
-    source_variants = [source_title, strip_feat(source_title)]
     best = 0.0
-    for source in source_variants:
+    for source in title_variants(source_title):
         for title in titles:
-            best = max(best, similarity(source, title), similarity(strip_feat(source), strip_feat(title)))
+            for candidate in title_variants(title):
+                best = max(best, similarity(source, candidate))
     return best
 
 
@@ -224,11 +249,7 @@ def track_label(track: Track) -> str:
     title = track.title or str(track.id)
     if track.version and track.version.lower() not in title.lower():
         title = f"{title} ({track.version})"
-    album = track.albums[0].title if track.albums else ""
-    label = f"{artists} - {title}" if artists else title
-    if album:
-        label = f"{label} [{album}]"
-    return label
+    return f"{artists} - {title}" if artists else title
 
 
 def track_ref(track: Track) -> Optional[str]:
@@ -509,6 +530,10 @@ def find_track(client: Client, source: SourceTrack, delay: float) -> MatchResult
     cleaned_title = strip_feat(source.title)
     if cleaned_title and cleaned_title != source.title:
         queries.append(f"{source.artist} {cleaned_title}")
+    stripped_title = strip_trailing_brackets(cleaned_title or source.title)
+    if stripped_title and stripped_title not in {source.title, cleaned_title}:
+        queries.append(f"{source.artist} {stripped_title}")
+        queries.append(stripped_title)
     queries.append(source.title)
     latin_artist = to_latin(source.artist)
     latin_title = to_latin(source.title)
