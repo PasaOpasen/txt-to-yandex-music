@@ -69,6 +69,49 @@ FEAT_RE = re.compile(
 )
 NON_ALNUM_RE = re.compile(r"[^0-9a-zа-яё]+", re.IGNORECASE)
 SPACE_RE = re.compile(r"\s+")
+CYR_TO_LAT = {
+    "а": "a",
+    "б": "b",
+    "в": "v",
+    "г": "g",
+    "д": "d",
+    "е": "e",
+    "ё": "e",
+    "ж": "zh",
+    "з": "z",
+    "и": "i",
+    "й": "y",
+    "к": "k",
+    "л": "l",
+    "м": "m",
+    "н": "n",
+    "о": "o",
+    "п": "p",
+    "р": "r",
+    "с": "s",
+    "т": "t",
+    "у": "u",
+    "ф": "f",
+    "х": "kh",
+    "ц": "ts",
+    "ч": "ch",
+    "ш": "sh",
+    "щ": "sch",
+    "ъ": "",
+    "ы": "y",
+    "ь": "",
+    "э": "e",
+    "ю": "yu",
+    "я": "ya",
+}
+LATIN_FOLDS = (
+    ("sch", "sh"),
+    ("kh", "h"),
+    ("yo", "e"),
+    ("yu", "u"),
+    ("ya", "a"),
+    ("ts", "c"),
+)
 
 
 @dataclass(frozen=True)
@@ -99,17 +142,42 @@ def normalize(value: str) -> str:
     return SPACE_RE.sub(" ", text).strip()
 
 
+def to_latin(value: str) -> str:
+    text = unicodedata.normalize("NFKC", value or "").casefold().replace("ё", "е")
+    return "".join(CYR_TO_LAT.get(char, char) for char in text)
+
+
+def fold_latin(value: str) -> str:
+    text = normalize(to_latin(value))
+    for source, target in LATIN_FOLDS:
+        text = text.replace(source, target)
+    return text
+
+
+def text_forms(value: str) -> list[str]:
+    forms = []
+    for item in (normalize(value), normalize(to_latin(value)), fold_latin(value)):
+        if item and item not in forms:
+            forms.append(item)
+    return forms
+
+
 def strip_feat(value: str) -> str:
     return SPACE_RE.sub(" ", FEAT_RE.sub(" ", value or "")).strip()
 
 
 def similarity(left: str, right: str) -> float:
-    a, b = normalize(left), normalize(right)
-    if not a or not b:
+    left_forms = text_forms(left)
+    right_forms = text_forms(right)
+    if not left_forms or not right_forms:
         return 0.0
-    if a == b:
-        return 1.0
-    return SequenceMatcher(None, a, b).ratio()
+    best = 0.0
+    for a in left_forms:
+        for b in right_forms:
+            if a == b:
+                return 1.0
+            best = max(best, SequenceMatcher(None, a, b).ratio())
+    return best
 
 
 def title_similarity(source_title: str, track: Track) -> float:
@@ -129,18 +197,19 @@ def artist_similarity(source_artist: str, yandex_artists: Iterable[str]) -> floa
     names = [name for name in yandex_artists if name]
     if not names:
         return 0.0
-    source = normalize(source_artist)
-    joined = normalize(", ".join(names))
-    best = similarity(source_artist, ", ".join(names))
+    source_forms = text_forms(source_artist)
+    joined = ", ".join(names)
+    best = similarity(source_artist, joined)
     for name in names:
-        current = normalize(name)
-        if not current:
-            continue
-        if current in source or source in current:
-            best = max(best, 0.96)
         best = max(best, similarity(source_artist, name))
-    if joined and (joined in source or source in joined):
-        best = max(best, 0.94)
+        for source in source_forms:
+            for current in text_forms(name):
+                if current in source or source in current:
+                    best = max(best, 0.96)
+    for source in source_forms:
+        for current in text_forms(joined):
+            if current in source or source in current:
+                best = max(best, 0.94)
     return best
 
 
@@ -441,6 +510,11 @@ def find_track(client: Client, source: SourceTrack, delay: float) -> MatchResult
     if cleaned_title and cleaned_title != source.title:
         queries.append(f"{source.artist} {cleaned_title}")
     queries.append(source.title)
+    latin_artist = to_latin(source.artist)
+    latin_title = to_latin(source.title)
+    if latin_artist != source.artist.casefold() or latin_title != source.title.casefold():
+        queries.append(f"{latin_artist} {latin_title}")
+        queries.append(latin_title)
 
     collected: list[Track] = []
     seen_queries: set[str] = set()
@@ -718,15 +792,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         for number, source in enumerate(tracks, start=1):
             cached = progress.get(source.spotify_id)
-            if cached:
+            if cached and cached.get("status") == "matched":
                 skipped += 1
-                status = cached.get("status")
-                if status == "matched":
-                    matched += 1
-                elif status == "review":
-                    review += 1
-                else:
-                    missing += 1
+                matched += 1
                 continue
             print(f"[{number}/{len(tracks)}] {source.artist} - {source.title}")
             result = find_track(client, source, args.delay)
