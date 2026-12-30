@@ -46,8 +46,22 @@ GEO_BLOCK_MARKERS = ("451", "Unavailable For Legal Reasons")
 
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_DELAY = 0.35
+DEFAULT_LIMIT = None
+DEFAULT_PLAYLIST_NAME = None
+DEFAULT_PROXY = None
+DEFAULT_TOKEN = None
+DEFAULT_DRY_RUN = False
+DEFAULT_RESET = False
+DEFAULT_ACCEPT_REVIEW = False
+DEFAULT_LOGIN = False
+DEFAULT_PLAYLIST_FALLBACK = "Импорт из Spotify"
+DEFAULT_PLAYLIST_VISIBILITY = "private"
+DEFAULT_RETRY_ATTEMPTS = 4
+DEFAULT_RETRY_DELAY = 2.0
 INSERT_BATCH = 80
+INSERT_PAUSE = 0.4
 SEARCH_PAGE_SIZE_HINT = 10
+REPORT_EVERY = 25
 
 FEAT_RE = re.compile(
     r"\s*[\(\[]\s*(feat\.?|ft\.?|featuring|with)\b.*?[\)\]]",
@@ -342,7 +356,7 @@ def build_client(token: str, timeout: float, proxy: Optional[str]) -> Client:
     return client
 
 
-def call_with_retries(action, *, attempts: int = 4, delay: float = 2.0):
+def call_with_retries(action, *, attempts: int = DEFAULT_RETRY_ATTEMPTS, delay: float = DEFAULT_RETRY_DELAY):
     last_error: Optional[BaseException] = None
     for attempt in range(1, attempts + 1):
         try:
@@ -543,7 +557,9 @@ def ensure_playlist(client: Client, title: str, state: dict):
         playlist = call_with_retries(lambda: client.users_playlists(kind))
         if playlist is not None:
             return playlist
-    playlist = call_with_retries(lambda: client.users_playlists_create(title, visibility="private"))
+    playlist = call_with_retries(
+        lambda: client.users_playlists_create(title, visibility=DEFAULT_PLAYLIST_VISIBILITY)
+    )
     if playlist is None:
         raise SystemExit("Яндекс не создал плейлист.")
     state["playlist_kind"] = playlist.kind
@@ -568,7 +584,7 @@ def insert_tracks(client: Client, playlist, refs: list[str]):
             raise SystemExit("Яндекс не принял пачку треков.")
         current = updated
         print(f"  добавлено {min(start + len(batch), len(refs))}/{len(refs)}")
-        time.sleep(0.4)
+        time.sleep(INSERT_PAUSE)
     return current
 
 
@@ -578,22 +594,89 @@ def default_playlist_name(tracks: list[SourceTrack], override: Optional[str]) ->
     names = [track.playlist for track in tracks if track.playlist]
     if names:
         return names[0]
-    return "Импорт из Spotify"
+    return DEFAULT_PLAYLIST_FALLBACK
+
+
+class CliHelpFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter):
+    pass
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Импорт CSV Spotify в плейлист Яндекс Музыки")
-    parser.add_argument("--csv", type=Path, default=DEFAULT_CSV, help="Путь к CSV с треками")
-    parser.add_argument("--playlist-name", help="Название плейлиста в Яндекс Музыке")
-    parser.add_argument("--token", help="Токен Яндекс Музыки")
-    parser.add_argument("--login", action="store_true", help="Войти по коду и сохранить token.txt")
-    parser.add_argument("--proxy", help="HTTP/SOCKS прокси, если API отвечает 451")
-    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
-    parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="Пауза между поисковыми запросами")
-    parser.add_argument("--limit", type=int, help="Обработать только первые N треков")
-    parser.add_argument("--dry-run", action="store_true", help="Только найти треки, плейлист не создавать")
-    parser.add_argument("--reset", action="store_true", help="Забыть прогресс и создать поиск заново")
-    parser.add_argument("--accept-review", action="store_true", help="Добавлять и спорные совпадения из review")
+    parser = argparse.ArgumentParser(
+        description="Импорт CSV Spotify в плейлист Яндекс Музыки",
+        formatter_class=CliHelpFormatter,
+        epilog=(
+            "Примеры:\n"
+            "  python main.py --login\n"
+            "  python main.py --dry-run --limit 20\n"
+            "  python main.py --timeout 120 --delay 0.5\n"
+            "  python main.py --playlist-name \"My Spotify Library\"\n"
+            "  python main.py --proxy http://host:port"
+        ),
+    )
+    parser.add_argument(
+        "--csv",
+        type=Path,
+        default=DEFAULT_CSV,
+        help="Путь к CSV с треками",
+    )
+    parser.add_argument(
+        "--playlist-name",
+        default=DEFAULT_PLAYLIST_NAME,
+        help="Название плейлиста. По умолчанию берётся из колонки Playlist name, иначе «Импорт из Spotify»",
+    )
+    parser.add_argument(
+        "--token",
+        default=DEFAULT_TOKEN,
+        help="Токен Яндекс Музыки. Иначе YANDEX_MUSIC_TOKEN / YANDEX_TOKEN / .env / token.txt",
+    )
+    parser.add_argument(
+        "--login",
+        action="store_true",
+        default=DEFAULT_LOGIN,
+        help="Войти по коду, сохранить token.txt и выйти",
+    )
+    parser.add_argument(
+        "--proxy",
+        default=DEFAULT_PROXY,
+        help="HTTP/SOCKS прокси. Иначе YANDEX_MUSIC_PROXY / HTTPS_PROXY",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        help="Таймаут одного HTTP-запроса к Яндексу, секунды",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=DEFAULT_DELAY,
+        help="Пауза между поисковыми запросами, секунды",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=DEFAULT_LIMIT,
+        help="Обработать только первые N треков. По умолчанию все треки из CSV",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=DEFAULT_DRY_RUN,
+        help="Только найти треки, плейлист не создавать",
+    )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        default=DEFAULT_RESET,
+        help="Забыть прогресс и начать поиск заново",
+    )
+    parser.add_argument(
+        "--accept-review",
+        action="store_true",
+        default=DEFAULT_ACCEPT_REVIEW,
+        help="Добавлять в плейлист и спорные совпадения из review.csv",
+    )
     return parser.parse_args(argv)
 
 
@@ -608,8 +691,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.limit is not None:
         tracks = tracks[: max(args.limit, 0)]
     playlist_name = default_playlist_name(tracks, args.playlist_name)
+    print(f"CSV: {args.csv}")
     print(f"Треков в CSV: {len(tracks)}")
     print(f"Плейлист: {playlist_name}")
+    print(f"Таймаут запроса: {args.timeout:g} с")
+    print(f"Пауза между поисками: {args.delay:g} с")
+    print(f"Лимит треков: {args.limit if args.limit is not None else 'все'}")
+    print(f"Прокси: {proxy or 'нет'}")
+    print(f"Dry-run: {'да' if args.dry_run else 'нет'}")
+    print(f"Добавлять review: {'да' if args.accept_review else 'нет'}")
 
     if args.reset:
         for path in (PROGRESS_PATH, STATE_PATH, MATCHED_PATH, MISSING_PATH, REVIEW_PATH):
@@ -660,7 +750,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 missing += 1
                 print("  -- не найден")
-            if number % 25 == 0:
+            if number % REPORT_EVERY == 0:
                 write_reports(tracks, progress)
     except KeyboardInterrupt:
         write_reports(tracks, progress)
